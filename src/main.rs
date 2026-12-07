@@ -1,20 +1,20 @@
-//! SigmaOS-systemd-sysusers — CLI over the persistent sysusers store.
+//! SigmaOS-systemd-sysusers CLI — sysusers.d management.
 //!
-//! Commands:
-//!   sysusers add <id> <name> [kind] [detail]
-//!   sysusers list
-//!   event add <id> <subject> [detail] [timestamp]
-//!   event list
-//!   stats
+//!   sysusers list [file|dir]          Records (file) or per-file (dir)
+//!   sysusers check [file|dir]         Parse-validate
+//!   sysusers user add <name> [uid] [gecos] [home] [shell]
+//!   sysusers group add <name> [gid]
+//!   sysusers member add <user> <group>
+//!   sysusers range add <low> <high>
+//!   sysusers apply                    Run systemd-sysusers on the store
+//!   sysusers rm <line-no>             Remove record N from the store
 //!
-//! Store location: `--store PATH`, `$SIGMAOS_SYSTEMD_SYSUSERS_STORE`, else
-//! `$XDG_STATE_HOME/sigmaos/systemd-sysusers.db`.
+//! Store: /etc/sysusers.d/99-sigmaos.conf or $SIGMAOS_SYSUSERS_CONF.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use systemd_sysusers::{Event, SystemdSysusers, Sysusers};
+use systemd_sysusers::{apply, parse_conf, parse_dir, render_conf, SysusersRecord, SysusersStore};
 
 fn fail(msg: impl std::fmt::Display) -> ExitCode {
     eprintln!("sigmaos-systemd-sysusers: {msg}");
@@ -23,142 +23,241 @@ fn fail(msg: impl std::fmt::Display) -> ExitCode {
 
 fn usage() -> ! {
     eprintln!(
-        "usage: sigmaos-systemd-sysusers [--store PATH] <command>\n\
+        "usage: sigmaos-systemd-sysusers <command>\n\
          \n\
          commands:\n\
-         \x20 sysusers add <id> <name> [kind] [detail]\n\
-         \x20 sysusers list\n\
-         \x20 event add <id> <subject> [detail] [timestamp]\n\
-         \x20 event list\n\
-         \x20 stats"
+         \x20 list [file|dir]\n\
+         \x20 check [file|dir]\n\
+         \x20 user add <name> [uid] [gecos] [home] [shell]\n\
+         \x20 group add <name> [gid]\n\
+         \x20 member add <user> <group>\n\
+         \x20 range add <low> <high>\n\
+         \x20 apply\n\
+         \x20 rm <line-no>"
     );
     std::process::exit(2);
 }
 
-fn store_path(args: &[String]) -> Result<(PathBuf, Vec<String>), ExitCode> {
-    let mut path = std::env::var("SIGMAOS_SYSTEMD_SYSUSERS_STORE")
-        .map(PathBuf::from)
-        .ok()
-        .or_else(|| {
-            std::env::var("XDG_STATE_HOME")
-                .ok()
-                .map(|d| PathBuf::from(d).join("sigmaos/systemd-sysusers.db"))
-        })
-        .or_else(|| {
-            std::env::var("HOME")
-                .ok()
-                .map(|h| PathBuf::from(h).join(".local/state/sigmaos/systemd-sysusers.db"))
-        })
-        .unwrap_or_else(|| PathBuf::from("systemd-sysusers.db"));
-    let mut rest = Vec::new();
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        if a == "--store" {
-            match it.next() {
-                Some(p) => path = PathBuf::from(p),
-                None => return Err(fail("--store requires a path")),
-            }
-        } else {
-            rest.push(a.clone());
-        }
-    }
-    Ok((path, rest))
+fn store() -> SysusersStore {
+    SysusersStore::system()
 }
 
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+/// Target for list/check: a file path or a directory of *.conf files.
+fn inspect_target(arg: Option<&String>) -> Result<Target, String> {
+    let path = arg
+        .map(PathBuf::from)
+        .unwrap_or_else(|| store().path().to_path_buf());
+    if path.is_dir() {
+        Ok(Target::Dir(path))
+    } else {
+        Ok(Target::File(path))
+    }
+}
+
+enum Target {
+    File(PathBuf),
+    Dir(PathBuf),
 }
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "--help" || a == "-h") {
+    if args.is_empty() || args[0] == "-h" || args[0] == "--help" {
         usage();
     }
-    let (path, rest) = match store_path(&args) {
-        Ok(v) => v,
-        Err(code) => return code,
-    };
-    let mut store = match SystemdSysusers::load_from(&path) {
-        Ok(s) => s,
-        Err(e) => return fail(format!("cannot load {}: {e}", path.display())),
-    };
-    let (cmd, rest) = match rest.split_first() {
-        Some((c, sub)) => (c.as_str(), sub),
-        None => usage(),
-    };
-
-    let mut dirty = false;
-    match cmd {
-        "sysusers" => match rest.first().map(String::as_str) {
-            Some("add") => {
-                let (id, name) = match (rest.get(1), rest.get(2)) {
-                    (Some(i), Some(n)) => (i.clone(), n.clone()),
-                    _ => usage(),
+    let store = store();
+    match args[0].as_str() {
+        "list" => match inspect_target(args.get(1)) {
+            Ok(Target::File(p)) => {
+                let text = match std::fs::read_to_string(&p) {
+                    Ok(t) => t,
+                    Err(e) => return fail(format!("{}: {e}", p.display())),
                 };
-                let kind = rest.get(3).cloned().unwrap_or_else(|| "default".into());
-                let detail = rest.get(4).cloned().unwrap_or_default();
-                match store.add_sysusers(Sysusers {
-                    id,
-                    name,
-                    kind,
-                    detail,
-                }) {
-                    Ok(()) => dirty = true,
-                    Err(e) => return fail(e),
+                match parse_conf(&text) {
+                    Ok(recs) => {
+                        for (i, r) in recs.iter().enumerate() {
+                            println!("{:>3}  {}", i + 1, r.to_line());
+                        }
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => fail(format!("{}: {e}", p.display())),
                 }
             }
-            Some("list") => {
-                for it in store.sysuserss() {
-                    println!("{}\t{}\t{}\t{}", it.id, it.name, it.kind, it.detail);
+            Ok(Target::Dir(d)) => match parse_dir(&d) {
+                Ok(files) => {
+                    for (path, recs) in &files {
+                        println!("{}:", path.display());
+                        for r in recs {
+                            println!("    {}", r.to_line());
+                        }
+                    }
+                    ExitCode::SUCCESS
                 }
-            }
-            _ => usage(),
+                Err(e) => fail(e),
+            },
+            Err(e) => fail(e),
         },
-        "event" => match rest.first().map(String::as_str) {
-            Some("add") => {
-                let (id, subject) = match (rest.get(1), rest.get(2)) {
-                    (Some(i), Some(s)) => (i.clone(), s.clone()),
-                    _ => usage(),
+        "check" => match inspect_target(args.get(1)) {
+            Ok(Target::File(p)) => {
+                let text = match std::fs::read_to_string(&p) {
+                    Ok(t) => t,
+                    Err(e) => return fail(format!("{}: {e}", p.display())),
                 };
-                let detail = rest.get(3).cloned().unwrap_or_default();
-                let timestamp = match rest.get(4) {
-                    Some(t) => match t.parse::<u64>() {
-                        Ok(v) => v,
-                        Err(_) => return fail(format!("invalid timestamp: {t}")),
-                    },
-                    None => now(),
-                };
-                match store.add_event(Event {
-                    id,
-                    subject,
-                    detail,
-                    timestamp,
-                }) {
-                    Ok(()) => dirty = true,
-                    Err(e) => return fail(e),
+                match parse_conf(&text) {
+                    Ok(recs) => {
+                        println!("{}: {} records, syntax ok", p.display(), recs.len());
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => fail(format!("{}: {e}", p.display())),
                 }
             }
-            Some("list") => {
-                for e in store.events() {
-                    println!("{}\t{}\t{}\t{}", e.id, e.subject, e.timestamp, e.detail);
+            Ok(Target::Dir(d)) => match parse_dir(&d) {
+                Ok(files) => {
+                    let n: usize = files.iter().map(|(_, r)| r.len()).sum();
+                    println!(
+                        "{}: {} files, {} records, syntax ok",
+                        d.display(),
+                        files.len(),
+                        n
+                    );
+                    ExitCode::SUCCESS
                 }
-            }
-            _ => usage(),
+                Err(e) => fail(e),
+            },
+            Err(e) => fail(e),
         },
-        "stats" => {
-            println!("sysuserss: {}", store.sysusers_count());
-            println!("events: {}", store.event_count());
+        "user" => {
+            if args.get(1).map(String::as_str) != Some("add") {
+                return fail("usage: user add <name> [uid] [gecos] [home] [shell]");
+            }
+            let Some(name) = args.get(2) else {
+                return fail("user add needs a name");
+            };
+            let f = |i: usize| args.get(i).cloned().unwrap_or_default();
+            let rec = SysusersRecord::User {
+                name: name.clone(),
+                locked: false,
+                uid: f(3),
+                gecos: f(4),
+                home: f(5),
+                shell: f(6),
+            };
+            match store.records().and_then(|mut r| {
+                r.push(rec.clone());
+                store.write_records(&r)
+            }) {
+                Ok(()) => {
+                    println!("{}", rec.to_line());
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(e),
+            }
+        }
+        "group" => {
+            if args.get(1).map(String::as_str) != Some("add") {
+                return fail("usage: group add <name> [gid]");
+            }
+            let Some(name) = args.get(2) else {
+                return fail("group add needs a name");
+            };
+            let rec = SysusersRecord::Group {
+                name: name.clone(),
+                locked: false,
+                gid: args.get(3).cloned().unwrap_or_default(),
+            };
+            match store.records().and_then(|mut r| {
+                r.push(rec.clone());
+                store.write_records(&r)
+            }) {
+                Ok(()) => {
+                    println!("{}", rec.to_line());
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(e),
+            }
+        }
+        "member" => {
+            if args.get(1).map(String::as_str) != Some("add") {
+                return fail("usage: member add <user> <group>");
+            }
+            let (Some(u), Some(g)) = (args.get(2), args.get(3)) else {
+                return fail("member add needs <user> <group>");
+            };
+            let rec = SysusersRecord::Member {
+                user: u.clone(),
+                locked: false,
+                group: g.clone(),
+            };
+            match store.records().and_then(|mut r| {
+                r.push(rec.clone());
+                store.write_records(&r)
+            }) {
+                Ok(()) => {
+                    println!("{}", rec.to_line());
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(e),
+            }
+        }
+        "range" => {
+            if args.get(1).map(String::as_str) != Some("add") {
+                return fail("usage: range add <low> <high>");
+            }
+            let (Some(lo), Some(hi)) = (args.get(2), args.get(3)) else {
+                return fail("range add needs <low> <high>");
+            };
+            let (Ok(low), Ok(high)) = (lo.parse::<u32>(), hi.parse::<u32>()) else {
+                return fail("range bounds must be integers");
+            };
+            let rec = SysusersRecord::Range { low, high };
+            match store.records().and_then(|mut r| {
+                r.push(rec.clone());
+                store.write_records(&r)
+            }) {
+                Ok(()) => {
+                    println!("{}", rec.to_line());
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(e),
+            }
+        }
+        "apply" => match apply(&store) {
+            Ok(()) => {
+                println!("systemd-sysusers applied {}", store.path().display());
+                ExitCode::SUCCESS
+            }
+            Err(e) => fail(e),
+        },
+        "rm" => {
+            let Some(n) = args.get(1).and_then(|s| s.parse::<usize>().ok()) else {
+                return fail("usage: rm <line-no>");
+            };
+            if n == 0 {
+                return fail("line numbers start at 1");
+            }
+            match store.records().and_then(|mut r| {
+                if n > r.len() {
+                    return Err(format!("only {} records", r.len()));
+                }
+                r.remove(n - 1);
+                store.write_records(&r)
+            }) {
+                Ok(()) => {
+                    println!("record {n} removed");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(e),
+            }
+        }
+        "show" => {
+            // Convenience: print the managed file's rendered form.
+            match store.records() {
+                Ok(recs) => {
+                    print!("{}", render_conf(&recs));
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(e),
+            }
         }
         _ => usage(),
     }
-
-    if dirty {
-        if let Err(e) = store.save_to(&path) {
-            return fail(format!("cannot save {}: {e}", path.display()));
-        }
-    }
-    ExitCode::SUCCESS
 }
