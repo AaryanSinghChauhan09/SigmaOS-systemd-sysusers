@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! SigmaOS-systemd-sysusers CLI — sysusers.d management.
 //!
 //!   sysusers list [file|dir]          Records (file) or per-file (dir)
