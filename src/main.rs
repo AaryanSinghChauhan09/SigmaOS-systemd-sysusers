@@ -22,9 +22,7 @@ fn fail(msg: impl std::fmt::Display) -> ExitCode {
     ExitCode::FAILURE
 }
 
-fn usage() -> ! {
-    eprintln!(
-        "usage: sigmaos-systemd-sysusers <command>\n\
+const USAGE: &str = "usage: sigmaos-systemd-sysusers <command>\n\
          \n\
          commands:\n\
          \x20 list [file|dir]\n\
@@ -34,9 +32,16 @@ fn usage() -> ! {
          \x20 member add <user> <group>\n\
          \x20 range add <low> <high>\n\
          \x20 apply\n\
-         \x20 rm <line-no>"
-    );
+         \x20 rm <line-no>";
+
+fn usage() -> ! {
+    eprintln!("{USAGE}");
     std::process::exit(2);
+}
+
+fn help() -> ! {
+    println!("{USAGE}");
+    std::process::exit(0);
 }
 
 fn store() -> SysusersStore {
@@ -63,7 +68,7 @@ enum Target {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() || args[0] == "-h" || args[0] == "--help" {
-        usage();
+        help();
     }
     let store = store();
     match args[0].as_str() {
