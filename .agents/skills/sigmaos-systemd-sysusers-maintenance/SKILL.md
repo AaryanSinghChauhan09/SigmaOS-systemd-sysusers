@@ -1,6 +1,6 @@
 ---
 name: sigmaos-systemd-sysusers-maintenance
-description: Maintain SigmaOS-systemd-sysusers (system): systemd sysusers
+description: "Maintain SigmaOS-systemd-sysusers (system): systemd sysusers"
 ---
 
 # SigmaOS-systemd-sysusers Maintenance & Parity Skill
