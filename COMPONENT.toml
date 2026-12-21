@@ -7,7 +7,7 @@ description = "systemd sysusers"
 upstream = []
 
 [contract]
-provides = ["component"]
+provides = ["sigmaos-systemd-sysusers"]
 depends_on = []
 
 [maturity]
