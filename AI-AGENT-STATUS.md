@@ -20,7 +20,7 @@ state. Regenerate rather than hand-editing; per-repo truth lives in
 - **Unpushed commits:** 0
 - **Registry:** declared in COMPONENTS.toml
 - **Interconnect:** `tools-sigmaos.sh` present
-- **Provides:** `sigmaos-systemd-sysusers`
+- **Provides:** sigmaos-systemd-sysusers
 - **Depends on:** —
 
 ## What's next
