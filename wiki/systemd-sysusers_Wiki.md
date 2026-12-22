@@ -4,7 +4,7 @@ systemd sysusers
 
 ## Component contract
 
-- **Provides:** component
+- **Provides:** `sigmaos-systemd-sysusers`
 - **Maturity:** Implemented
 - **Language:** rust
 
