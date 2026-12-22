@@ -3,7 +3,7 @@ name = "SigmaOS-systemd-sysusers"
 version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
-description = "SigmaOS systemd-sysusers component - init_system"
+description = "systemd sysusers"
 
 [lib]
 name = "systemd_sysusers"
